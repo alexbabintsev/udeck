@@ -691,3 +691,34 @@ func TestDispatchSyncActionErrorIsLogged(t *testing.T) {
 func TestPrepareDeviceForSleepNil(t *testing.T) {
 	prepareDeviceForSleep(nil)
 }
+
+func TestOfflineHeldDeviceExitsForRestart(t *testing.T) {
+	s, dev := newTestSession(t, loopConfig)
+	held := errors.New("hid open 2207:0019: (0xE00002C1) (iokit/common) privilege violation")
+	s.goOffline(held)
+
+	// Held, but not for long enough yet: keep polling.
+	dev.reconnects = []reconnectStep{{err: held}}
+	if err := s.pollOffline(); err != nil {
+		t.Fatalf("early poll: %v", err)
+	}
+
+	// Held past the limit: stop so launchd restarts udeck.
+	s.offlineSince = time.Now().Add(-offlineHeldExit)
+	s.lastOffline = time.Time{}
+	dev.reconnects = []reconnectStep{{err: held}}
+	if err := s.pollOffline(); !errors.Is(err, errDeviceHeld) {
+		t.Fatalf("expected errDeviceHeld, got %v", err)
+	}
+}
+
+func TestOfflineMissingDeviceKeepsWaiting(t *testing.T) {
+	s, dev := newTestSession(t, loopConfig)
+	missing := errors.New("hid open 2207:0019: No HID devices with requested VID/PID found in the system.")
+	s.goOffline(missing)
+	s.offlineSince = time.Now().Add(-time.Hour)
+	dev.reconnects = []reconnectStep{{err: missing}}
+	if err := s.pollOffline(); err != nil || !s.offline {
+		t.Fatalf("unplugged device must be waited for: err=%v offline=%v", err, s.offline)
+	}
+}

@@ -72,3 +72,18 @@ func TestOpenRetryBackoffCaps(t *testing.T) {
 		t.Fatalf("expected capped backoff %v, got %v", openRetryMax, got)
 	}
 }
+
+func TestIsHeldErr(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"failed to open IOHIDDevice from mach entry: (0xE00002C1) (iokit/common) privilege violation": true,
+		"failed to open IOHIDDevice from mach entry: (0xE00002E2) (iokit/common) not permitted":       true,
+		"No HID devices with requested VID/PID found in the system.":                                  false,
+	} {
+		if got := IsHeldErr(errors.New(msg)); got != want {
+			t.Errorf("IsHeldErr(%q) = %v, want %v", msg, got, want)
+		}
+	}
+	if IsHeldErr(nil) {
+		t.Error("IsHeldErr(nil) = true")
+	}
+}

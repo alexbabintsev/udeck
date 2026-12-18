@@ -26,7 +26,15 @@ const (
 	deviceRecoverRetries    = 2
 	wakeRecoverRetries      = 10
 	offlinePollInterval     = 3 * time.Second
-	readPollTimeout         = 100 * time.Millisecond
+	// offlineLogEvery repeats an unchanged offline error in the log.
+	offlineLogEvery = 5 * time.Minute
+	// offlineHeldExit is how long the device may stay present but
+	// unopenable before udeck exits so the service manager restarts it.
+	// After a wake another process (Karabiner-Elements) can seize the
+	// D200, and a long-lived process may stay unable to open it even
+	// once the device is free again, while a fresh process opens it.
+	offlineHeldExit = 2 * time.Minute
+	readPollTimeout = 100 * time.Millisecond
 )
 
 // pause is time.Sleep; tests replace it to run recovery paths instantly.
@@ -90,7 +98,16 @@ type session struct {
 	// device to come back instead of exiting.
 	offline     bool
 	lastOffline time.Time
+	// offlineSince is when the device went offline; offlineErr and
+	// offlineLogged keep the offline log from repeating every poll.
+	offlineSince  time.Time
+	offlineErr    string
+	offlineLogged time.Time
 }
+
+// errDeviceHeld stops the loop when the device stays held by another
+// process; run exits non-zero so launchd restarts udeck.
+var errDeviceHeld = errors.New("device held by another process")
 
 func (s *session) run(ctx context.Context) error {
 	var reloader *configReloader
@@ -133,7 +150,9 @@ func (s *session) run(ctx context.Context) error {
 			continue
 		}
 		if s.offline {
-			s.pollOffline()
+			if err := s.pollOffline(); err != nil {
+				return err
+			}
 			continue
 		}
 
@@ -385,29 +404,61 @@ func (s *session) recover(what string, cause error, retry func() error) error {
 		pause(500 * time.Millisecond)
 	}
 	log.Printf("device recovery failed: %v; waiting for the device to come back", lastErr)
-	s.offline = true
+	s.goOffline(lastErr)
 	s.lastOffline = time.Time{}
 	return nil
 }
 
+// goOffline switches the loop to polling for the device.
+func (s *session) goOffline(err error) {
+	s.offline = true
+	s.offlineSince = time.Now()
+	s.offlineErr = err.Error()
+	s.offlineLogged = s.offlineSince
+}
+
 // pollOffline tries to reattach a device that recovery gave up on. The
 // device may have been replugged or power-cycled, so a full page is sent.
-func (s *session) pollOffline() {
+// It returns errDeviceHeld once the device has been present but
+// unopenable for offlineHeldExit.
+func (s *session) pollOffline() error {
 	if time.Since(s.lastOffline) < offlinePollInterval {
 		pause(200 * time.Millisecond)
-		return
+		return nil
 	}
 	s.lastOffline = time.Now()
 	if _, err := s.reconnect(s.dev.TryReconnect); err != nil {
-		debug.Logf("offline: %v", err)
-		return
+		s.logOffline(err)
+		if device.IsHeldErr(err) && !s.offlineSince.IsZero() && time.Since(s.offlineSince) >= offlineHeldExit {
+			log.Printf("device present but could not be opened for %v; exiting so the service restarts udeck", offlineHeldExit)
+			return fmt.Errorf("%w: %v", errDeviceHeld, err)
+		}
+		return nil
 	}
 	if err := s.refreshPage(); err != nil {
-		debug.Logf("offline: initial page failed: %v", err)
-		return
+		s.logOffline(fmt.Errorf("initial page failed: %w", err))
+		return nil
 	}
 	s.offline = false
 	log.Println("device reconnected")
+	return nil
+}
+
+// logOffline logs a failed offline poll when the error changes and
+// every offlineLogEvery otherwise.
+func (s *session) logOffline(err error) {
+	msg := err.Error()
+	if msg == s.offlineErr && time.Since(s.offlineLogged) < offlineLogEvery {
+		debug.Logf("offline: %v", err)
+		return
+	}
+	s.offlineErr = msg
+	s.offlineLogged = time.Now()
+	hint := ""
+	if device.IsHeldErr(err) {
+		hint = " (another process holds the device: quit Ulanzi Studio, or set the D200 to ignored in Karabiner-Elements → Devices)"
+	}
+	log.Printf("device still offline: %v%s", err, hint)
 }
 
 func (s *session) handlePower(evt powerEvent) (stop bool) {
@@ -428,7 +479,7 @@ func (s *session) handlePower(evt powerEvent) (stop bool) {
 		s.offline = false
 		if err := s.restoreAfterWake(); err != nil {
 			log.Printf("wake recovery failed: %v; waiting for the device", err)
-			s.offline = true
+			s.goOffline(err)
 			s.lastOffline = time.Now()
 		}
 	case powerEventShutdown:

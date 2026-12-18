@@ -443,6 +443,20 @@ func shouldRetryOpen(err error) bool {
 		strings.Contains(msg, "0xe00002e2")
 }
 
+// IsHeldErr reports an open that failed although the device is on the
+// bus: another process (Ulanzi Studio, Karabiner-Elements) has it open
+// exclusively, or macOS refuses access for now.
+func IsHeldErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "privilege violation") ||
+		strings.Contains(msg, "not permitted") ||
+		strings.Contains(msg, "0xe00002c1") ||
+		strings.Contains(msg, "0xe00002e2")
+}
+
 func isNotFoundErr(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "no hid devices") || strings.Contains(msg, "not found")
