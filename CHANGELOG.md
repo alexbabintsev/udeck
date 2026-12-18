@@ -10,6 +10,14 @@ actual development milestones rather than formal releases.
 - Keep updating this section for user-visible changes that have not been
   grouped into a tagged release yet.
 
+## 0.3.1 - 2026-12-18
+
+- After a wake, a D200 that stays present but cannot be opened (another
+  process such as Karabiner-Elements seized it) no longer leaves the deck
+  on its firmware screen: udeck logs why and, after 2 minutes, exits so
+  the service restarts it. Ignore the D200 in Karabiner-Elements →
+  Devices to avoid the race.
+
 ## 0.3.0 - 2026-11-10
 
 - Script widgets: a `widget.type` udeck does not ship runs
